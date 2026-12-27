@@ -1999,6 +1999,10 @@ fn release_toggle_fit_height(held: &Cell<Option<u32>>, keycode: u32) {
     }
 }
 
+fn clear_toggle_fit_height(held: &Cell<Option<u32>>) {
+    held.set(None);
+}
+
 fn is_manual_pan_scroll(state: gdk::ModifierType) -> bool {
     let mods = state & CHORD_MODS;
     mods == gdk::ModifierType::SHIFT_MASK || mods == CTRL_ALT
@@ -2812,10 +2816,19 @@ fn install_input_handlers(
             tracing::debug!("video unfocused");
             ui.video_focused.set(false);
             release_pressed_keys(&ui);
+            clear_toggle_fit_height(&ui.toggle_fit_height_held);
             sync_capture(&ui);
         });
     }
     video.add_controller(focus);
+    {
+        let ui = ui.clone();
+        window.connect_is_active_notify(move |w| {
+            if !w.is_active() {
+                clear_toggle_fit_height(&ui.toggle_fit_height_held);
+            }
+        });
+    }
 }
 
 /// In fullscreen the header leaves the layout, so the picture gets the whole
@@ -3524,6 +3537,15 @@ mod tests {
         release_toggle_fit_height(&held, 99);
         assert!(!latch_toggle_fit_height(&held, 43));
         release_toggle_fit_height(&held, 43);
+        assert!(latch_toggle_fit_height(&held, 43));
+    }
+
+    #[test]
+    fn toggle_fit_height_latch_clears_on_focus_loss() {
+        let held = Cell::new(None);
+        assert!(latch_toggle_fit_height(&held, 43));
+        assert!(!latch_toggle_fit_height(&held, 43));
+        clear_toggle_fit_height(&held);
         assert!(latch_toggle_fit_height(&held, 43));
     }
 
