@@ -1400,10 +1400,7 @@ mod session_tests {
         with_session_view(None, server)
     }
 
-    fn with_session_view<F, Fut>(
-        initial_view: Option<InitialView>,
-        server: F,
-    ) -> anyhow::Result<()>
+    fn with_session_view<F, Fut>(initial_view: Option<InitialView>, server: F) -> anyhow::Result<()>
     where
         F: FnOnce(FakeServer) -> Fut,
         Fut: Future<Output = ()>,
