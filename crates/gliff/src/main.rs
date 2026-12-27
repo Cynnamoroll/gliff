@@ -2615,9 +2615,10 @@ fn current_initial_view(ui: &App) -> Option<((u32, u32), f64, InitialView)> {
 }
 
 /// Whether `size` at `scale` already matches the server's view (or an
-/// in-flight resize request), so no `ClientMsg::Resize` should be sent.
+/// in-flight resize request), or the session is not connected yet, so no
+/// `ClientMsg::Resize` should be sent.
 fn resize_unneeded(s: &Session, size: (u32, u32), scale: f64) -> bool {
-    if size.0 < 64 || size.1 < 64 {
+    if !s.connected.get() || size.0 < 64 || size.1 < 64 {
         return true;
     }
     if s.resize_scale.get() == scale
@@ -3000,8 +3001,25 @@ mod tests {
     }
 
     #[test]
+    fn resize_gate_waits_for_connected_before_sending_resize() {
+        let s = Session::new(Endpoint::Tcp("127.0.0.1:9070".into()));
+        // Before Status::Connected arrives (e.g. open_session -> show_session
+        // or a window-resize debounce mid-handshake), never queue a Resize.
+        assert!(resize_unneeded(&s, (2400, 1500), 2.0));
+
+        // Once Status::Connected reports a mismatched size or scale, Resize is needed.
+        s.connected.set(true);
+        s.headless.set(true);
+        s.server_view.set((1920, 1080));
+        s.server_scale_milli.set(1000);
+        assert!(!resize_unneeded(&s, (2400, 1500), 2.0));
+        assert!(!resize_unneeded(&s, (1920, 1080), 2.0));
+    }
+
+    #[test]
     fn resize_gate_skips_matching_initial_view_and_catches_scale_mismatch() {
         let s = Session::new(Endpoint::Tcp("127.0.0.1:9070".into()));
+        s.connected.set(true);
         s.headless.set(true);
         s.server_view.set((2400, 1500));
         s.server_scale_milli.set(2000);
