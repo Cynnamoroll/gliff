@@ -101,6 +101,9 @@ struct App {
     fit_height_btn: gtk::ToggleButton,
     syncing_fit_btn: Cell<bool>,
     default_fit_mode: Cell<paintable::FitMode>,
+    /// Hardware keycode currently holding `ToggleFitHeight`, so OS key repeat
+    /// does not rapidly toggle FitHeight on and off while held.
+    toggle_fit_height_held: Cell<Option<u32>>,
     /// Last pointer position inside the video widget, in logical pixels.
     pointer_pos: Cell<Option<(f64, f64)>>,
     edge_pan_tick: RefCell<Option<gtk::TickCallbackId>>,
@@ -457,6 +460,7 @@ fn build_ui(app: &adw::Application, cli: &Cli) {
         fit_height_btn: fit_height_btn.clone(),
         syncing_fit_btn: Cell::new(false),
         default_fit_mode: Cell::new(default_fit_mode),
+        toggle_fit_height_held: Cell::new(None),
         pointer_pos: Cell::new(None),
         edge_pan_tick: RefCell::new(None),
         stats: stats.clone(),
@@ -1972,6 +1976,29 @@ fn viewport_shortcut(
     }
 }
 
+fn dispatch_viewport_shortcut(ui: &Rc<App>, action: ViewportAction, keycode: u32) -> bool {
+    if action == ViewportAction::ToggleFitHeight
+        && !latch_toggle_fit_height(&ui.toggle_fit_height_held, keycode)
+    {
+        return true;
+    }
+    handle_viewport_action(ui, action)
+}
+
+fn latch_toggle_fit_height(held: &Cell<Option<u32>>, keycode: u32) -> bool {
+    if held.get() == Some(keycode) {
+        return false;
+    }
+    held.set(Some(keycode));
+    true
+}
+
+fn release_toggle_fit_height(held: &Cell<Option<u32>>, keycode: u32) {
+    if held.get() == Some(keycode) {
+        held.set(None);
+    }
+}
+
 fn is_manual_pan_scroll(state: gdk::ModifierType) -> bool {
     let mods = state & CHORD_MODS;
     mods == gdk::ModifierType::SHIFT_MASK || mods == CTRL_ALT
@@ -2543,7 +2570,7 @@ fn install_input_handlers(
                 return glib::Propagation::Stop;
             }
             if viewport_shortcut(keyval, state, unshifted)
-                .is_some_and(|action| handle_viewport_action(&ui, action))
+                .is_some_and(|action| dispatch_viewport_shortcut(&ui, action, keycode))
             {
                 release_pressed_keys(&ui);
                 return glib::Propagation::Stop;
@@ -2565,6 +2592,7 @@ fn install_input_handlers(
     {
         let ui = ui.clone();
         key.connect_key_released(move |_, _keyval, keycode, _state| {
+            release_toggle_fit_height(&ui.toggle_fit_height_held, keycode);
             let code = keycode.saturating_sub(8);
             tracing::debug!(code, "key released");
             if track_key(&ui, code, false) {
@@ -2592,11 +2620,17 @@ fn install_input_handlers(
             }
             let unshifted = unshifted_key(controller, &window, keycode, state);
             if viewport_shortcut(keyval, state, unshifted)
-                .is_some_and(|action| handle_viewport_action(&ui, action))
+                .is_some_and(|action| dispatch_viewport_shortcut(&ui, action, keycode))
             {
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
+        });
+    }
+    {
+        let ui = ui.clone();
+        window_keys.connect_key_released(move |_, _keyval, keycode, _state| {
+            release_toggle_fit_height(&ui.toggle_fit_height_held, keycode);
         });
     }
     window.add_controller(window_keys);
@@ -3479,6 +3513,18 @@ mod tests {
             viewport_shortcut(gdk::Key::h, ctrl_alt | gdk::ModifierType::SUPER_MASK, None),
             None
         );
+    }
+
+    #[test]
+    fn toggle_fit_height_latch_ignores_repeats_until_release() {
+        let held = Cell::new(None);
+        assert!(latch_toggle_fit_height(&held, 43));
+        assert!(!latch_toggle_fit_height(&held, 43));
+        assert!(!latch_toggle_fit_height(&held, 43));
+        release_toggle_fit_height(&held, 99);
+        assert!(!latch_toggle_fit_height(&held, 43));
+        release_toggle_fit_height(&held, 43);
+        assert!(latch_toggle_fit_height(&held, 43));
     }
 
     #[test]
