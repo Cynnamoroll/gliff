@@ -6,7 +6,7 @@
 //! handled locally by gliff and never forwarded to the remote machine.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -329,12 +329,12 @@ pub enum KeyDecision {
     Trigger(HostAction),
 }
 
-/// Tracks hardware keycodes currently held from matched host-only hotkeys so
-/// OS key-repeat neither double-toggles actions nor leaks stray keys when a
-/// modifier is released first.
+/// Tracks hardware keycodes and latched actions currently held from matched
+/// host-only hotkeys so OS key-repeat neither double-toggles actions, switches
+/// actions, nor leaks stray keys when a modifier is released first.
 #[derive(Default)]
 pub struct HostKeyState {
-    held_keycodes: BTreeSet<u32>,
+    held_keycodes: BTreeMap<u32, HostAction>,
 }
 
 impl HostKeyState {
@@ -347,14 +347,15 @@ impl HostKeyState {
         unshifted: Option<gdk::Key>,
     ) -> KeyDecision {
         let matched = hotkeys.lookup(keyval, state, unshifted);
-        if self.held_keycodes.contains(&keycode) {
-            return match matched {
-                Some(action) if action.repeats() => KeyDecision::Trigger(action.clone()),
-                _ => KeyDecision::Swallow,
+        if let Some(latched) = self.held_keycodes.get(&keycode) {
+            return if matched == Some(latched) && latched.repeats() {
+                KeyDecision::Trigger(latched.clone())
+            } else {
+                KeyDecision::Swallow
             };
         }
         if let Some(action) = matched {
-            self.held_keycodes.insert(keycode);
+            self.held_keycodes.insert(keycode, action.clone());
             KeyDecision::Trigger(action.clone())
         } else {
             KeyDecision::PassThrough
@@ -362,7 +363,7 @@ impl HostKeyState {
     }
 
     pub fn handle_release(&mut self, keycode: u32) -> bool {
-        self.held_keycodes.remove(&keycode)
+        self.held_keycodes.remove(&keycode).is_some()
     }
 
     pub fn clear(&mut self) {
@@ -947,6 +948,43 @@ unexpected = true
             KeyDecision::Swallow
         );
         state.handle_release(23);
+    }
+
+    #[test]
+    fn key_state_swallows_repeat_when_modifier_change_matches_another_binding() {
+        let (hotkeys, warnings) = HostHotkeys::parse(
+            r#"
+[hotkeys]
+"ctrl+tab" = "next_tab"
+"ctrl+shift+tab" = "prev_tab"
+"#,
+        );
+        assert!(warnings.is_empty());
+
+        let mut state = HostKeyState::default();
+        let ctrl = gdk::ModifierType::CONTROL_MASK;
+        let ctrl_shift = ctrl | gdk::ModifierType::SHIFT_MASK;
+
+        // Initial Ctrl+Shift+Tab press triggers prev_tab, and holding it repeats prev_tab.
+        assert_eq!(
+            state.handle_press(&hotkeys, 23, gdk::Key::ISO_Left_Tab, ctrl_shift, None),
+            KeyDecision::Trigger(HostAction::PrevTab)
+        );
+        assert_eq!(
+            state.handle_press(&hotkeys, 23, gdk::Key::ISO_Left_Tab, ctrl_shift, None),
+            KeyDecision::Trigger(HostAction::PrevTab)
+        );
+        // Releasing Shift while Ctrl+Tab repeats swallows instead of reversing.
+        assert_eq!(
+            state.handle_press(&hotkeys, 23, gdk::Key::Tab, ctrl, None),
+            KeyDecision::Swallow
+        );
+        // Releasing Tab clears the latch so a fresh Ctrl+Tab triggers next_tab.
+        assert!(state.handle_release(23));
+        assert_eq!(
+            state.handle_press(&hotkeys, 23, gdk::Key::Tab, ctrl, None),
+            KeyDecision::Trigger(HostAction::NextTab)
+        );
     }
 
     #[test]
