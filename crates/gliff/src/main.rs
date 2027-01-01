@@ -2816,7 +2816,6 @@ fn install_input_handlers(
             tracing::debug!("video unfocused");
             ui.video_focused.set(false);
             release_pressed_keys(&ui);
-            clear_toggle_fit_height(&ui.toggle_fit_height_held);
             sync_capture(&ui);
         });
     }
